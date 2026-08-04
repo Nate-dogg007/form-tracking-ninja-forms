@@ -110,20 +110,150 @@ warning saying so, because silence there is indistinguishable from working. Set
 
 ## GTM setup
 
-Same shape as the HTML forms version — both emit the same `user_data` object — but a **different
-event name**, so this needs its own trigger. The variables can be shared; the trigger cannot.
+Seven steps, in this order. Step 1 first, because until it is done Google discards everything the
+rest of this sends and tells you nothing.
 
-1. Data Layer Variables: `user_data`, `form_details.form_id`, `form_details.form_name`. Set Data
-   Layer Version 2 so nested objects resolve.
-2. Variables → New → **User-Provided Data**, type **Code**, pointed at `{{DLV - user_data}}`.
-3. Google Ads Conversion Tracking tag, trigger Custom Event = `nj_form_submit`, with the
-   User-Provided Data variable attached and `ad_storage` in its Consent Settings.
+**Already set this up for the HTML forms script?** Steps 1, 2, 3 and 5 are shared — the same
+variables and the same Google Ads tag serve both. You only need step 4: a second trigger on
+`nj_form_submit`, added to the conversion tag you already have.
 
-   If a site runs both HTML and Ninja forms, either add a second trigger (`html_form_submit`) to
-   the same Ads tag, or build one tag per form type. One tag on two triggers is simpler.
+Names in backticks are what to type. Keep them exactly as written and the later steps will
+reference variables that already exist.
 
-Put a condition on that trigger naming the forms that are genuinely leads, or every Ninja form on
-the site counts as a conversion.
+---
+
+### Step 1 — Turn on enhanced conversions in Google Ads
+
+Not in GTM. In Google Ads itself.
+
+1. **Goals → Conversions → Summary**, and click the conversion action you want to enhance.
+2. **Settings → Enhanced conversions.**
+3. Tick **Turn on enhanced conversions** and accept the terms.
+4. For the setup method choose **Google Tag Manager**.
+
+If you skip this, everything below will look correct in Preview and Google will silently throw
+the data away.
+
+---
+
+### Step 2 — Three Data Layer Variables
+
+**Variables → User-Defined Variables → New → Data Layer Variable.** Create all three.
+
+| Name it | Data Layer Variable Name |
+|---|---|
+| `DLV - user_data` | `user_data` |
+| `DLV - form_id` | `form_details.form_id` |
+| `DLV - form_name` | `form_details.form_name` |
+
+In each one, open **Additional Settings** and set **Data Layer Version** to **Version 2**. The
+values are nested objects and Version 1 will not reach into them.
+
+---
+
+### Step 3 — The User-Provided Data variable
+
+**Variables → New → Variable Configuration → User-Provided Data.**
+
+1. Under **Type**, choose **Code**, not Manual configuration.
+2. In **Variable**, select `{{DLV - user_data}}`.
+3. Name it `UPD - form user data`.
+
+If the picker refuses a Data Layer Variable, create a **Custom JavaScript** variable named
+`CJS - user data` containing the below, and point the User-Provided Data variable at that instead:
+
+```js
+function () {
+  return {{DLV - user_data}};
+}
+```
+
+Code mode takes the whole object in one go, which is why this is one variable rather than the ten
+the old setup needed. The script already emits exactly the shape Google expects:
+
+```js
+{
+  "sha256_email_address": "...",
+  "sha256_phone_number": "...",
+  "address": {
+    "sha256_first_name": "...",
+    "sha256_last_name": "...",
+    "sha256_street": "...",
+    "city": "southampton",
+    "region": "hampshire",
+    "postal_code": "so99 9xx",
+    "country": "GB"
+  }
+}
+```
+
+---
+
+### Step 4 — The trigger
+
+**Triggers → New → Trigger Configuration → Custom Event.**
+
+1. **Event name:** `nj_form_submit`
+2. Choose **Some Custom Events**.
+3. Set the condition to `{{DLV - form_id}}` **equals** your enquiry form's id — or
+   `{{DLV - form_name}}` **contains** something like `contact`.
+4. Name it `CE - nj_form_submit (leads)`.
+
+**Do not use "All Custom Events" here.** The script listens to every Ninja form on the site, so a bare Custom Event trigger counts all of them. Site search, logins, newsletter signups and
+filter forms would all be counted as conversions. If you genuinely want every form, use All
+Custom Events knowingly rather than by default.
+
+Not sure what your form's id or name is? Do step 6 first with a temporary All Custom Events
+trigger, read the values off the event, then come back and add the condition.
+
+---
+
+### Step 5 — The Google Ads conversion tag
+
+**Tags → New → Tag Configuration → Google Ads Conversion Tracking.**
+
+1. **Conversion ID** and **Conversion Label** — from the conversion action in step 1.
+2. Tick **Include user-provided data from your website**, and select `UPD - form user data`.
+3. **Advanced Settings → Consent Settings → Require additional consent for tag to fire**, and add
+   `ad_storage`.
+4. **Triggering:** the trigger from step 4.
+5. Name it `Google Ads - Lead conversion` and save.
+
+The `ad_storage` requirement is not optional. The script's consent gate governs reading personal
+data out of a form; it has no say over this tag, which writes `_gcl` cookies and needs consent in
+its own right under PECR.
+
+One tag covers both consent states. When consent was denied, `{{DLV - user_data}}` is simply
+undefined and the conversion fires without enhanced data, which is what you want.
+
+---
+
+### Step 6 — Preview and check
+
+**Preview**, load the site, submit a test form.
+
+In the Tag Assistant window:
+
+1. Find `nj_form_submit` in the event list on the left. Not there? The script is not running, or
+   something on the page is breaking before it. See "If no event fires at all" below — on Ninja this usually means something else on the page is throwing, not that the tag is wrong.
+2. Click the event, then the **Variables** tab. `{{DLV - user_data}}` should hold an object with
+   `sha256_email_address` and an `address` block.
+3. Check the **Tags** tab shows `Google Ads - Lead conversion` fired.
+
+**If the event fires but `user_data` is empty**, consent is being read as denied. Open the browser
+console — the script logs one warning explaining exactly that. It fails closed, so no readable
+`ad_user_data` signal means no user data, deliberately.
+
+---
+
+### Step 7 — Publish, then confirm properly
+
+Submit the container.
+
+GTM Preview proves the event fires and the tag runs. It does **not** prove Google accepted or
+matched the data. For that, go back to **Goals → Conversions**, click the conversion action, and
+look at the **Enhanced conversions diagnostics** panel. It takes a day or two to populate and it
+is the only honest confirmation that any of this worked.
 
 ## If no event fires at all
 
