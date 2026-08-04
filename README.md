@@ -305,6 +305,8 @@ label does not break matching, and that a validation-failure response does not t
 
 - `ninja-forms`: the script, paste into a GTM Custom HTML tag
 - `test/ninja-forms.test.mjs`: the test suite
-- `form-tracking.js`: the 1.0 script, kept for reference. Do not install it.
+The 1.0 script has been deleted. It is in git history if you need to compare, but it pushed
+every unrecognised field in plain text, so it should not be sitting next to the current one where
+someone could install it by mistake.
 
 Questions: [info@nathanoconnor.co.uk](mailto:info@nathanoconnor.co.uk)
