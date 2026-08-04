@@ -4,7 +4,7 @@ Author: Nathan O'Connor
 Version: 1.2
 
 Listens for Ninja Forms submissions, normalises and SHA-256 hashes the user-provided data fields
-Google Ads wants, and pushes one `form_submit` event to the dataLayer. Personal data is only ever
+Google Ads wants, and pushes one `nj_form_submit` event to the dataLayer. Personal data is only ever
 read once your CMP has granted `ad_user_data`, re-checked on every submission.
 
 **Install is one GTM Custom HTML tag.** Paste the file in, set one country code, trigger on All
@@ -15,7 +15,7 @@ parameters or custom dimensions.
 
 ## If you are upgrading from 1.0
 
-1.2 is a rewrite. The event is now `form_submit`, not `form_submission_hashed`, and the GTM setup
+1.2 is a rewrite. The event is now `nj_form_submit`, not `form_submission_hashed`, and the GTM setup
 is different. Read this before deciding to keep the old one.
 
 **It matched on the field label.** Labels are free text that whoever administers the form can
@@ -55,7 +55,7 @@ An allowlist. Only these fields ever leave the page; everything else is discarde
 
 Google needs at least an email, a phone number, or a complete address (first name, last name,
 postal code and country). Without one of those the `user_data` object is dropped and you get a
-bare `form_submit`.
+bare `nj_form_submit`.
 
 ### How fields are matched
 
@@ -110,14 +110,17 @@ warning saying so, because silence there is indistinguishable from working. Set
 
 ## GTM setup
 
-Identical to the HTML forms version, because both push the same event and the same `user_data`
-shape. One container setup covers both.
+Same shape as the HTML forms version — both emit the same `user_data` object — but a **different
+event name**, so this needs its own trigger. The variables can be shared; the trigger cannot.
 
 1. Data Layer Variables: `user_data`, `form_details.form_id`, `form_details.form_name`. Set Data
    Layer Version 2 so nested objects resolve.
 2. Variables → New → **User-Provided Data**, type **Code**, pointed at `{{DLV - user_data}}`.
-3. Google Ads Conversion Tracking tag, trigger Custom Event = `form_submit`, with the
+3. Google Ads Conversion Tracking tag, trigger Custom Event = `nj_form_submit`, with the
    User-Provided Data variable attached and `ad_storage` in its Consent Settings.
+
+   If a site runs both HTML and Ninja forms, either add a second trigger (`html_form_submit`) to
+   the same Ads tag, or build one tag per form type. One tag on two triggers is simpler.
 
 Put a condition on that trigger naming the forms that are genuinely leads, or every Ninja form on
 the site counts as a conversion.

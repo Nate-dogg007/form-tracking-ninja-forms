@@ -15,7 +15,7 @@
     Listens for Ninja Forms' `nfFormSubmitResponse` event, which fires
     after a submission has succeeded. Extracts ONLY Google's
     user-provided-data fields, normalises and SHA-256 hashes them, and
-    pushes one `form_submit` event to the dataLayer.
+    pushes one `nj_form_submit` event to the dataLayer.
 
     Everything else is discarded. Message boxes, dropdowns, company
     names, anything unrecognised: never leaves the page. That is not a
@@ -35,8 +35,8 @@
   CONSENT
 
     Checked here, on every submission, before a single field is read.
-    Granted -> `form_submit` carries `user_data`. Denied, or no readable
-    signal -> `form_submit` fires with the form id and name only.
+    Granted -> `nj_form_submit` carries `user_data`. Denied, or no readable
+    signal -> `nj_form_submit` fires with the form id and name only.
 
   KNOWN LIMIT
 
@@ -65,9 +65,15 @@
   // Log to console. Leave false in production.
   var DEBUG = false;
 
+  // The dataLayer event name. Deliberately NOT `form_submit`: GA4's
+  // enhanced measurement collects an automatic event by that exact name,
+  // so sharing it makes reports and tag configuration ambiguous for no
+  // benefit. Change it here if you prefer a different namespace, and use
+  // the same value in your GTM trigger.
+  var EVENT_NAME = 'nj_form_submit';
+
   /* ════════════════════════════════════════════════════════════════════ */
 
-  var EVENT_NAME = 'form_submit';
 
   // Dial codes for DEFAULT_COUNTRY. Numbers already in international format
   // (+44…, 0044…) are used as-is regardless of what is listed here.
