@@ -22,6 +22,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const RAW = readFileSync(join(HERE, '..', 'ninja-forms'), 'utf8');
 const SOURCE = RAW.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
 
+const EVENT_NAME = 'nj_form_submit';
 const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 
 const script = (country) => {
@@ -133,7 +134,7 @@ async function submit(fields, opts = {}) {
   );
   await pg.waitForTimeout(250);
   await ctx.close();
-  const submissions = records.filter((r) => r.event === 'form_submit');
+  const submissions = records.filter((r) => r.event === EVENT_NAME);
   return { records, submissions, blob: JSON.stringify(records) };
 }
 
