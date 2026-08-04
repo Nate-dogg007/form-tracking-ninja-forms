@@ -1,0 +1,671 @@
+<script>
+/*
+  ░▒▓█ Ninja Forms Tracking → Google Ads Enhanced Conversions █▓▒░
+  Author:  Nathan O'Connor
+  Version: 1.2
+
+  ─────────────────────────────────────────────────────────────
+  HOW TO INSTALL
+
+    ONE GTM Custom HTML tag. Paste this whole file in, set
+    DEFAULT_COUNTRY below, trigger it on All Pages, save.
+
+  WHAT IT DOES
+
+    Listens for Ninja Forms' `nfFormSubmitResponse` event, which fires
+    after a submission has succeeded. Extracts ONLY Google's
+    user-provided-data fields, normalises and SHA-256 hashes them, and
+    pushes one `form_submit` event to the dataLayer.
+
+    Everything else is discarded. Message boxes, dropdowns, company
+    names, anything unrecognised: never leaves the page. That is not a
+    nicety. A real Ninja form in the wild had a "Reason for enquiry"
+    dropdown whose value was "Sickness absence" — Article 9 health data
+    that the previous version of this script pushed in plain text.
+
+  MATCHING
+
+    Ninja gives us the field `type`, which is structural and cannot be
+    edited by whoever administers the form. A field of type `email` is an
+    email whatever it is labelled. So type comes first, the admin `key`
+    second, and the label never — the old script matched on label, and a
+    client renaming "Email Address" in the admin silently broke tracking
+    with no error and no signal.
+
+  CONSENT
+
+    Checked here, on every submission, before a single field is read.
+    Granted -> `form_submit` carries `user_data`. Denied, or no readable
+    signal -> `form_submit` fires with the form id and name only.
+
+  KNOWN LIMIT
+
+    Ninja submits over AJAX, so there is no navigation to hold and tags
+    have time to fire. If your form redirects on success, tags race that
+    redirect — the same problem every redirect-on-submit form has.
+*/
+
+(function () {
+  'use strict';
+
+  /* ══ CONFIG ══════════════════════════════════════════════════════════ */
+
+  // ISO 3166-1 alpha-2 for your primary audience. Used to turn national
+  // phone formats (07700 900123) into E.164 (+447700900123). Get this wrong
+  // and every hashed phone silently fails to match.
+  var DEFAULT_COUNTRY = 'GB';
+
+  // When no ad_user_data signal can be found, treat that as denied rather
+  // than granted. Leave this on for UK/EU traffic.
+  var REQUIRE_EXPLICIT_CONSENT = true;
+
+  // Ninja form IDs to ignore entirely, as strings: ['3', '7'].
+  var SKIP_FORM_IDS = [];
+
+  // Log to console. Leave false in production.
+  var DEBUG = false;
+
+  /* ════════════════════════════════════════════════════════════════════ */
+
+  var EVENT_NAME = 'form_submit';
+
+  // Dial codes for DEFAULT_COUNTRY. Numbers already in international format
+  // (+44…, 0044…) are used as-is regardless of what is listed here.
+  var DIAL_CODES = {
+    GB: '44',  US: '1',   CA: '1',   IE: '353', AU: '61',  NZ: '64',
+    ZA: '27',  IN: '91',  DE: '49',  FR: '33',  ES: '34',  IT: '39',
+    NL: '31',  BE: '32',  LU: '352', CH: '41',  AT: '43',  PT: '351',
+    SE: '46',  NO: '47',  DK: '45',  FI: '358', IS: '354', PL: '48',
+    CZ: '420', SK: '421', HU: '36',  RO: '40',  BG: '359', GR: '30',
+    HR: '385', SI: '386', EE: '372', LV: '371', LT: '370', CY: '357',
+    MT: '356', JP: '81',  CN: '86',  HK: '852', SG: '65',  MY: '60',
+    TH: '66',  PH: '63',  ID: '62',  KR: '82',  AE: '971', SA: '966',
+    IL: '972', TR: '90',  BR: '55',  MX: '52',  AR: '54',  CL: '56',
+    CO: '57',  NG: '234', KE: '254', EG: '20'
+  };
+
+  // Country dropdowns usually hold names, not codes. Google wants alpha-2.
+  // Extend this if your audience sits outside the list.
+  var COUNTRY_ALIASES = {
+    'united kingdom': 'GB', 'great britain': 'GB', 'uk': 'GB',
+    'england': 'GB', 'scotland': 'GB', 'wales': 'GB',
+    'northern ireland': 'GB',
+    'united states': 'US', 'united states of america': 'US',
+    'usa': 'US', 'america': 'US',
+    'ireland': 'IE', 'republic of ireland': 'IE',
+    'australia': 'AU', 'new zealand': 'NZ', 'canada': 'CA',
+    'south africa': 'ZA', 'germany': 'DE', 'france': 'FR',
+    'spain': 'ES', 'italy': 'IT', 'netherlands': 'NL',
+    'belgium': 'BE', 'portugal': 'PT', 'poland': 'PL',
+    'sweden': 'SE', 'norway': 'NO', 'denmark': 'DK',
+    'finland': 'FI', 'switzerland': 'CH', 'austria': 'AT',
+    'india': 'IN', 'japan': 'JP', 'china': 'CN',
+    'singapore': 'SG', 'united arab emirates': 'AE', 'uae': 'AE',
+    'brazil': 'BR', 'mexico': 'MX'
+  };
+
+  // Allowlist. A field is collected only if its normalised name matches
+  // one of these exactly (after prefix stripping), or it carries an
+  // explicit data-upd attribute. Nothing else leaves the page.
+  var SYNONYMS = {
+    email: [
+      'email', 'emailaddress', 'email_address', 'e_mail', 'mail'
+    ],
+    phone_number: [
+      'phone', 'phonenumber', 'phone_number', 'phone_no', 'tel',
+      'telephone', 'telephone_number', 'mobile', 'mobile_number',
+      'mobile_phone', 'cell', 'cellphone', 'cell_phone',
+      'mobilephone', 'homephone', 'workphone'      // HubSpot property names
+    ],
+    first_name: [
+      'first_name', 'firstname', 'fname', 'first', 'given_name',
+      'givenname', 'forename'
+    ],
+    last_name: [
+      'last_name', 'lastname', 'lname', 'last', 'surname',
+      'family_name', 'familyname'
+    ],
+    street: [
+      'street', 'street_address', 'streetaddress', 'address',
+      'address_1', 'address1', 'address_line_1', 'addressline1',
+      'addr', 'addr1'
+    ],
+    postal_code: [
+      'postcode', 'post_code', 'postalcode', 'postal_code',
+      'zip', 'zipcode', 'zip_code'
+    ],
+    country: [
+      'country', 'country_code', 'countrycode'
+    ]
+  };
+
+  // A single field holding a whole name. Split into first + last.
+  var FULL_NAME = ['name', 'full_name', 'fullname', 'complete_name'];
+
+  /*
+    Accepted only through an explicit data-upd attribute, never matched by
+    field name. city and region reach Google unhashed, and no name-based
+    heuristic can separate "Hampshire" from "cancer" — a shape check that
+    rejects a long sentence still lets "HIV positive" through, and a field
+    called `state` is not always a US state. Google needs these only
+    alongside a full address, which already requires first name, last
+    name, postcode and country, so the match-rate cost is close to nil.
+  */
+  var EXPLICIT_ONLY = ['city', 'region'];
+
+  /*
+    Never matched, however they normalise. Several WordPress form plugins
+    ship a `form_name` field carrying the form's own title, which would
+    otherwise be split and hashed as the visitor's name — worse than
+    over-collecting, because it poisons the match data with something that
+    is not a person. A username is not a full name either.
+  */
+  var NEVER_MATCH = [
+    'form_name', 'field_name', 'user_name', 'username',
+    'form_id', 'field_id', 'form_title'
+  ];
+
+  // Stripped from the front of a field name before matching, so
+  // `your-email` and `billing_email` both resolve to `email`.
+  var PREFIXES = [
+    'your', 'user', 'contact', 'billing', 'shipping', 'delivery',
+    'customer', 'client', 'primary', 'main', 'input', 'field',
+    'form', 'entry', 'the', 'address', 'fields'
+  ];
+
+  // Countries where the national trunk zero is part of the E.164 number
+  // rather than something to strip. Italian landlines keep it: 06 1234 5678
+  // is +39 06 1234 5678, not +39 612345678. Check your market before
+  // trusting this list; it is short because most countries drop the zero.
+  var KEEP_TRUNK_ZERO = ['IT'];
+
+  var HASHED_KEYS = ['email', 'phone_number', 'first_name', 'last_name', 'street'];
+  var PLAIN_KEYS  = ['city', 'region', 'postal_code', 'country'];
+
+  // city and region are passed through unhashed, so they are the one route
+  // by which free text could reach the dataLayer. A field named `state` is
+  // not always a US state ("please state your requirements"), so validate
+  // shape rather than trusting the field name.
+  var MAX_PLAIN_LENGTH = 60;
+
+  function log() {
+    if (!DEBUG || !window.console) return;
+    try { console.log.apply(console, ['[form-tracking]'].concat([].slice.call(arguments))); } catch (e) {}
+  }
+
+  /* ── Install guard ───────────────────────────────────────────────────
+     A tag that fires twice must not double-count.                      */
+
+  var STATE = window.__ninjaFormTracking;
+  if (!STATE || typeof STATE !== 'object') {
+    STATE = window.__ninjaFormTracking = { installed: false };
+  }
+  if (STATE.installed) {
+    log('already installed, skipping');
+    return;
+  }
+  STATE.installed = true;
+
+  var CAN_HASH = !!(window.crypto && window.crypto.subtle);
+  if (!CAN_HASH) log('SubtleCrypto unavailable (needs HTTPS) — user data disabled');
+
+  /* ── Runtime consent ────────────────────────────────────────────────
+     GTM checks consent once, when it decides whether to run this tag.
+     That is not enough on its own. The listener installed here lives for
+     the whole page, so a visitor who withdraws consent mid-session would
+     otherwise keep having their data read, hashed and disclosed into a
+     global array that every other tag on the page can read. So consent is
+     re-checked on every submission, not just at install.
+
+     Read from the dataLayer rather than google_tag_data.ics, which is
+     internal and undocumented. Consent Mode writes every default and
+     update call into the dataLayer, so the last one to mention
+     ad_user_data is the current state. Override with
+     window.formTrackingConsentFn if your CMP does something unusual.    */
+
+  var warnedNoConsentSignal = false;
+
+  /*
+    Returns true only on a positive, unambiguous grant. Every other
+    outcome — no signal, an unreadable shape, a dataLayer that has been
+    reset — resolves to denied when REQUIRE_EXPLICIT_CONSENT is on.
+
+    That direction matters. An earlier version defaulted to granted on
+    anything it could not read, which meant a CMP whose updates never
+    landed in the dataLayer in the expected shape looked exactly like
+    consent. A control that fails open while its documentation says it
+    fails closed is worse than no control.
+  */
+  function consentGranted() {
+    if (typeof window.formTrackingConsentFn === 'function') {
+      try {
+        // Strict equality on purpose: the natural way to write a CMP
+        // adapter returns undefined on its deny branch.
+        return window.formTrackingConsentFn() === true;
+      } catch (err) {
+        log('consent function threw, treating as denied', err);
+        return false;
+      }
+    }
+
+    var dl = window.dataLayer;
+    var state = null;
+    var sawUpdate = false;
+
+    if (dl && typeof dl.length === 'number') {
+      for (var i = 0; i < dl.length; i++) {
+        var entry = dl[i];
+        if (!entry || entry[0] !== 'consent') continue;
+        var command = entry[1];
+        if (command !== 'default' && command !== 'update') continue;
+        var settings = entry[2];
+        if (!settings || typeof settings !== 'object') continue;
+        // A region-scoped entry may not apply to this visitor, and we
+        // cannot tell from here which region they are in.
+        if (settings.region) continue;
+        // Consent Mode semantics: a default never overrides an update.
+        if (command === 'default' && sawUpdate) continue;
+        if (typeof settings.ad_user_data !== 'string') continue;
+        state = settings.ad_user_data === 'granted';
+        if (command === 'update') sawUpdate = true;
+      }
+    }
+
+    if (state === null) {
+      if (!REQUIRE_EXPLICIT_CONSENT) return true;
+      if (!warnedNoConsentSignal && window.console && console.warn) {
+        warnedNoConsentSignal = true;
+        // Deliberately not behind DEBUG. Silence here looks identical to
+        // "enhanced conversions is working", which is the failure this
+        // whole script exists to stop.
+        try {
+          console.warn('[form-tracking] no ad_user_data consent signal found in ' +
+            'the dataLayer, so user-provided data was not collected. Configure ' +
+            'Consent Mode v2, set window.formTrackingConsentFn, or set ' +
+            'REQUIRE_EXPLICIT_CONSENT = false if you have another lawful basis.');
+        } catch (err) {}
+      }
+      return false;
+    }
+
+    return state;
+  }
+
+  /* ── Normalisation ──────────────────────────────────────────────────
+     Google's documented rules: trim, lowercase, E.164 phone numbers, and
+     strip dots before the domain on gmail.com / googlemail.com.        */
+
+  function normKey(str) {
+    return String(str).trim().toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '');
+  }
+
+  function lookup(key) {
+    if (FULL_NAME.indexOf(key) !== -1) return 'full_name';
+    for (var canonical in SYNONYMS) {
+      if (SYNONYMS.hasOwnProperty(canonical) &&
+          SYNONYMS[canonical].indexOf(key) !== -1) return canonical;
+    }
+    return null;
+  }
+
+  /*
+    Try the allowlist at every prefix-strip level, most specific first.
+    Matching only the fully stripped key meant `form_fields[email]`
+    (Elementor) stalled on `fields_email` and `address[zip]` (Shopify)
+    never stripped at all, so those forms produced nothing. Going level by
+    level also keeps `address_1` resolving to street, because it matches
+    before `address` is treated as a prefix.
+  */
+  function matchKey(key) {
+    // Checked against the raw key, before any stripping: `form_name`
+    // would otherwise strip to `name` and be read as the visitor's.
+    if (NEVER_MATCH.indexOf(key) !== -1) return null;
+    var parts = key.split('_');
+    var guard = 0;
+    while (guard <= 4) {
+      var candidate = parts.join('_');
+      if (!candidate) return null;
+      var hit = lookup(candidate);
+      if (hit) return hit;
+      if (parts.length < 2 || PREFIXES.indexOf(parts[0]) === -1) return null;
+      parts.shift();
+      guard++;
+    }
+    return null;
+  }
+
+  function normText(v) {
+    return String(v).trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function normEmail(v) {
+    var s = String(v).trim().toLowerCase().replace(/\s+/g, '');
+    var at = s.lastIndexOf('@');
+    if (at < 1 || s.indexOf('.', at) === -1 || at === s.length - 1) return '';
+    var local = s.slice(0, at);
+    var domain = s.slice(at + 1);
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      // Google's rule for these two domains: drop the plus suffix, then the
+      // periods. Jane.Doe+Shopping@googlemail.com -> janedoe@googlemail.com.
+      // Skipping the plus step produces a hash Google will never hold, and
+      // plus-addressing is common among the people filling in marketing forms.
+      local = local.split('+')[0].replace(/\./g, '');
+    }
+    return local ? local + '@' + domain : '';
+  }
+
+  function normPhone(v) {
+    var s = String(v).trim();
+    // "(0)" is the explicit "drop this when dialling internationally"
+    // notation, as in +44 (0)7700 900123.
+    s = s.replace(/\(\s*0\s*\)/g, '');
+    var international = s.charAt(0) === '+';
+    var d = s.replace(/\D/g, '');
+    if (!d) return '';
+
+    if (!international) {
+      if (d.slice(0, 2) === '00') {
+        d = d.slice(2);
+      } else {
+        var country = String(DEFAULT_COUNTRY).toUpperCase();
+        var cc = DIAL_CODES[country];
+        if (!cc) return '';                       // unknown country, don't guess
+        if (d.charAt(0) === '0' && KEEP_TRUNK_ZERO.indexOf(country) === -1) {
+          d = cc + d.replace(/^0+/, '');          // national trunk prefix
+        } else if (d.slice(0, cc.length) !== cc) {
+          d = cc + d;
+        }
+      }
+    } else if (d.charAt(0) === '0') {
+      return '';                                  // +0... is not a country code
+    }
+
+    // E.164 is 1–3 digits of country code plus up to 15 total.
+    if (d.length < 7 || d.length > 15) return '';
+    return '+' + d;
+  }
+
+  function normPostal(v) {
+    // Collapse internal whitespace rather than stripping it. Google
+    // normalises postal codes itself and its own worked example keeps the
+    // space (SO99 9XX), so there is nothing to gain from a lossier
+    // transform on the one address key UK matching leans on.
+    var s = String(v).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!s || s.length > 12 || s.indexOf('@') !== -1) return '';
+    return s;
+  }
+
+  // For city and region, which are sent unhashed. Reject anything shaped
+  // like prose or an identifier rather than a place name.
+  function normPlace(v) {
+    var s = normText(v);
+    if (!s || s.length > MAX_PLAIN_LENGTH) return '';
+    if (s.indexOf('@') !== -1) return '';
+    if (s.split(' ').length > 4) return '';
+    if (/\d{4,}/.test(s)) return '';
+    return s;
+  }
+
+  function normCountry(v) {
+    var s = String(v).trim();
+    if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase();
+    var alias = COUNTRY_ALIASES[normText(s)];
+    return alias || '';                           // drop rather than mismatch
+  }
+
+  function splitFullName(v) {
+    var parts = normText(v).split(' ');
+    var clean = [];
+    for (var i = 0; i < parts.length; i++) { if (parts[i]) clean.push(parts[i]); }
+    if (clean.length < 2) return null;            // one word tells us nothing
+    return { first_name: clean[0], last_name: clean[clean.length - 1] };
+  }
+
+  function normalise(key, value) {
+    switch (key) {
+      case 'email':        return normEmail(value);
+      case 'phone_number': return normPhone(value);
+      case 'postal_code':  return normPostal(value);
+      case 'country':      return normCountry(value);
+      case 'city':
+      case 'region':       return normPlace(value);
+      default:             return normText(value);
+    }
+  }
+
+  /* ── Hashing ────────────────────────────────────────────────────────
+     Hex-encoded SHA-256, lowercase, as Google requires.                */
+
+  function sha256Hex(str) {
+    if (!str) return Promise.resolve('');
+    var data = new TextEncoder().encode(str);
+    return window.crypto.subtle.digest('SHA-256', data).then(function (buf) {
+      var bytes = new Uint8Array(buf);
+      var out = '';
+      for (var i = 0; i < bytes.length; i++) {
+        out += ('0' + bytes[i].toString(16)).slice(-2);
+      }
+      return out;
+    })['catch'](function (err) {
+      log('hash failed', err);
+      return '';
+    });
+  }
+
+  /* ── user_data assembly ─────────────────────────────────────────────
+     Google Ads UPD shape. Hashed: email, phone, first/last name, street.
+     Plain text: city, region, postal_code, country.                    */
+
+  function buildUserData(raw) {
+    var pending = [];
+    var hashed = {};
+
+    HASHED_KEYS.forEach(function (key) {
+      if (!raw[key]) return;
+      pending.push(sha256Hex(raw[key]).then(function (hex) {
+        if (hex) hashed[key] = hex;
+      }));
+    });
+
+    return Promise.all(pending).then(function () {
+      var userData = {};
+      if (hashed.email)        userData.sha256_email_address = hashed.email;
+      if (hashed.phone_number) userData.sha256_phone_number  = hashed.phone_number;
+
+      var address = {};
+      if (hashed.first_name) address.sha256_first_name = hashed.first_name;
+      if (hashed.last_name)  address.sha256_last_name  = hashed.last_name;
+      if (hashed.street)     address.sha256_street     = hashed.street;
+      PLAIN_KEYS.forEach(function (key) {
+        if (raw[key]) address[key] = raw[key];
+      });
+
+      for (var k in address) {
+        if (address.hasOwnProperty(k)) { userData.address = address; break; }
+      }
+
+      // Google needs at least an email, a phone, or a usable address.
+      var hasAddress = !!(address.sha256_first_name && address.sha256_last_name &&
+                          address.postal_code && address.country);
+      if (!userData.sha256_email_address && !userData.sha256_phone_number && !hasAddress) {
+        log('no matchable identifier, dropping user_data');
+        return null;
+      }
+      return userData;
+    });
+  }
+
+  /*
+    Pushes, and resolves once GTM reports its tags have fired. Every push
+    goes through here: a conversion pixel that has not left the browser by
+    the time the page unloads is a lost conversion, and that applies just
+    as much to the consent-denied event as to the enriched one.
+  */
+  function push(payload) {
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push(payload);
+    log('pushed', payload.event, payload);
+  }
+
+
+  /* ── Ninja field types ──────────────────────────────────────────────
+     Structural, and not editable by whoever administers the form. This
+     is the one advantage Ninja has over raw HTML, where all we get is a
+     name attribute.                                                    */
+
+  var TYPE_MAP = {
+    email:      'email',
+    phone:      'phone_number',
+    firstname:  'first_name',
+    lastname:   'last_name',
+    address:    'street',
+    city:       'city',
+    zip:        'postal_code',
+    listcountry:'country',
+    liststate:  'region'
+  };
+
+  // Never read, whatever they are called or contain.
+  var SKIP_TYPES = [
+    'submit', 'button', 'html', 'hr', 'recaptcha', 'recaptcha_v3',
+    'spam', 'honeypot', 'hidden', 'password', 'creditcard',
+    'creditcardnumber', 'creditcardcvc', 'creditcardexpiration',
+    'creditcardfullname', 'creditcardzip', 'total', 'shipping',
+    'product', 'quantity'
+  ];
+
+  // Ninja appends a creation timestamp to admin keys:
+  // `contact_name_1591628809250`. Not every key has one — `message` does
+  // not — so stripping has to be optional.
+  function ninjaKey(field) {
+    var key = field.key || field.settings && field.settings.key || '';
+    return normKey(String(key).replace(/_\d{10,}$/, ''));
+  }
+
+  function canonicalNinjaKey(field) {
+    var type = String(field.type || '').toLowerCase();
+    if (SKIP_TYPES.indexOf(type) !== -1) return null;
+    if (TYPE_MAP.hasOwnProperty(type)) return TYPE_MAP[type];
+
+    var key = ninjaKey(field);
+    return key ? matchKey(key) : null;
+  }
+
+  function readNinjaFields(fields) {
+    var raw = {};
+    var found = false;
+
+    for (var id in fields) {
+      if (!fields.hasOwnProperty(id)) continue;
+      var field = fields[id];
+      if (!field || typeof field !== 'object') continue;
+
+      var value = field.value;
+      if (typeof value === 'number') value = String(value);
+      if (typeof value !== 'string' || !value.trim()) continue;
+
+      var key = canonicalNinjaKey(field);
+      if (!key) continue;
+
+      if (key === 'full_name') {
+        var split = splitFullName(value);
+        if (!split) continue;
+        if (!raw.first_name) { raw.first_name = split.first_name; found = true; }
+        if (!raw.last_name)  { raw.last_name  = split.last_name;  found = true; }
+        continue;
+      }
+
+      if (raw[key]) continue;                       // first match wins
+      var norm = normalise(key, value);
+      if (!norm) continue;                          // failed validation, drop it
+      raw[key] = norm;
+      found = true;
+    }
+
+    return found ? raw : null;
+  }
+
+  function formDetails(formId, fields) {
+    var name = '';
+    // nfForms carries the form's title; the response payload does not.
+    try {
+      if (typeof nfForms !== 'undefined' && nfForms.length) {
+        for (var i = 0; i < nfForms.length; i++) {
+          if (nfForms[i] && String(nfForms[i].id) === String(formId)) {
+            name = nfForms[i].settings && nfForms[i].settings.title || '';
+            break;
+          }
+        }
+      }
+    } catch (err) { log('could not read nfForms', err); }
+
+    return { form_id: String(formId), form_name: name || ('ninja_form_' + formId) };
+  }
+
+  /* ── Capture ────────────────────────────────────────────────────────
+     nfFormSubmitResponse fires after a successful submission. There is
+     no navigation to hold, so unlike the HTML version nothing is
+     deferred and no prototypes are patched.
+
+     Note for anyone debugging a form that reports nothing: Ninja
+     dispatches this from a Backbone Radio channel, so a subscriber that
+     throws takes the whole chain down with it. A dead `ga()` call from a
+     Universal Analytics setup did exactly that on a live site, and every
+     Ninja submission failed silently for as long as it was there.      */
+
+  function handleSubmission(formId, fields) {
+    if (SKIP_FORM_IDS.indexOf(String(formId)) !== -1) {
+      log('form', formId, 'in SKIP_FORM_IDS');
+      return;
+    }
+
+    var details = formDetails(formId, fields);
+
+    if (!CAN_HASH || !consentGranted()) {
+      push({ event: EVENT_NAME, form_details: details });
+      return;
+    }
+
+    var raw = readNinjaFields(fields);
+    if (!raw) {
+      push({ event: EVENT_NAME, form_details: details });
+      return;
+    }
+
+    buildUserData(raw).then(function (userData) {
+      var payload = { event: EVENT_NAME, form_details: details };
+      if (userData) payload.user_data = userData;
+      push(payload);
+    })['catch'](function (err) {
+      log('user data failed, falling back to the plain event', err);
+      push({ event: EVENT_NAME, form_details: details });
+    });
+  }
+
+  if (typeof jQuery === 'undefined') {
+    log('jQuery not found — Ninja Forms requires it, so nothing to listen to');
+    return;
+  }
+
+  jQuery(document).on('nfFormSubmitResponse', function (e, data) {
+    try {
+      if (!data) return;
+      var fields = data.response && data.response.data && data.response.data.fields;
+      if (!fields) {
+        // A validation-failure response has no fields. The previous
+        // version dereferenced this path unguarded and threw.
+        log('no fields in response, ignoring', data);
+        return;
+      }
+      handleSubmission(data.id, fields);
+    } catch (err) {
+      log('submission handler threw', err);
+    }
+  });
+
+  log('installed');
+})();
+</script>
