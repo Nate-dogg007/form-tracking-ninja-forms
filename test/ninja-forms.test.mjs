@@ -458,6 +458,25 @@ console.log('\nCMP detection contradicts the declaration, never decides it');
 }
 
 
+{
+  const UNREADABLE_COUNTRY = {
+    1: field(1, 'firstname',   'first_name_1600000000021', 'First Name', 'Nikos', 1),
+    2: field(2, 'lastname',    'last_name_1600000000022',  'Last Name',  'Papadopoulos', 1),
+    3: field(3, 'zip',         'zip_1600000000023',        'Postcode',   '10431', ''),
+    4: field(4, 'listcountry', 'country_1600000000024',    'Country',    'Greece', '')
+  };
+  const { submissions } = await submit(UNREADABLE_COUNTRY, { assumeCountry: true });
+  check('an unreadable country answer is not overwritten with the default',
+    !submissions[0]?.user_data?.address,
+    JSON.stringify(submissions[0]?.user_data?.address));
+}
+{
+  const { submissions } = await submit(CONTACT_FORM_PARTIAL, { assumeCountry: true });
+  check('but a form that never asked is still completed',
+    submissions[0]?.user_data?.address?.country === 'GB',
+    JSON.stringify(submissions[0]?.user_data?.address));
+}
+
 console.log('\nno_fields, and the warnings that are the only remedy');
 {
   const { submissions } = await submit(POSTCODE_ONLY_FORM);
