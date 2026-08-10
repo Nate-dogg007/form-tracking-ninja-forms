@@ -85,6 +85,13 @@ const CONTACT_FORM_PARTIAL = {
   3: field(3, 'zip',     'zip_1600000000009',           'Postcode',      'SO99 9XX', '')
 };
 
+// Matchable at submit, useless afterwards: a postcode alone is not an
+// identifier and cannot complete an address, so buildUserData resolves to
+// null. That async transition had no fixture.
+const POSTCODE_ONLY_FORM = {
+  1: field(1, 'zip', 'zip_1600000000011', 'Postcode', 'SO99 9XX', '')
+};
+
 const ADDRESS_FORM = {
   1: field(1, 'firstname',   'first_name_1600000000001', 'First Name', 'John', 1),
   2: field(2, 'lastname',    'last_name_1600000000002',  'Last Name',  'Doe',  1),
@@ -148,6 +155,7 @@ async function submit(fields, opts = {}) {
   const pg = await ctx.newPage();
   const records = [];
   await pg.exposeFunction('__record', (o) => { records.push(o); });
+  if (opts.onConsole) pg.on('console', opts.onConsole);
   await pg.addInitScript(SHIM);
   if (opts.consent !== 'none') {
     await pg.addInitScript(`window.dataLayer.push(['consent','default',
@@ -447,6 +455,34 @@ console.log('\nCMP detection contradicts the declaration, never decides it');
   check("declaring 'none' with a CMP present is flagged",
     submissions[0]?.cmp_detected === 'OneTrust', submissions[0]?.cmp_detected);
   check('but the declaration still governs — it collects', !!submissions[0]?.user_data);
+}
+
+
+console.log('\nno_fields, and the warnings that are the only remedy');
+{
+  const { submissions } = await submit(POSTCODE_ONLY_FORM);
+  check("a postcode alone reports 'no_fields'",
+    submissions[0]?.user_data_status === 'no_fields', submissions[0]?.user_data_status);
+  check('and carries no user_data', !submissions[0]?.user_data);
+  check('and the conversion still fires', submissions.length === 1);
+}
+{
+  const warnings = [];
+  await submit(CONTACT_FORM, { consent: 'none',
+    onConsole: (m) => { if (m.type() === 'warning') warnings.push(m.text()); },
+    before: `window.dataLayer.push(['consent','default',{ ad_user_data: 'denied', region: ['GB'] }]);
+             window.dataLayer.push(['consent','default',{ ad_user_data: 'granted' }]);` });
+  const w = warnings.join(' | ');
+  check('the region warning explains the cause and names the way out',
+    /per region/.test(w) && /formTrackingConsentFn/.test(w), w);
+}
+{
+  const warnings = [];
+  await submit(CONTACT_FORM, { consent: 'none', consentMode: 'None',
+    onConsole: (m) => { if (m.type() === 'warning') warnings.push(m.text()); } });
+  check('a mis-cased CONSENT_MODE names the offending value',
+    /"None"/.test(warnings.join(' | ')) && /neither/.test(warnings.join(' | ')),
+    warnings.join(' | '));
 }
 
 /* ── Result ──────────────────────────────────────────────────────────── */

@@ -243,8 +243,6 @@
      ad_user_data is the current state. Override with
      window.formTrackingConsentFn if your CMP does something unusual.    */
 
-  var warnedNoConsentSignal = false;
-
   /*
     Known CMPs, by the cheapest reliable fingerprint each one leaves on the
     page. This list exists for exactly one purpose: to contradict
