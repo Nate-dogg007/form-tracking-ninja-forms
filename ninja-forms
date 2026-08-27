@@ -1,4 +1,16 @@
 <script>
+/* ─────────────────────────────────────────────────────────────────────
+   GENERATED FILE — DO NOT EDIT
+
+   Built from Nate-dogg007/form-tracking-core (private), v1.5.1.
+   Edits here are overwritten by the next release and reach no site.
+
+   To change behaviour: core/ for anything shared with the other four
+   plugins, adapters/ninja-forms/ for anything specific to this one.
+
+   Pasting this whole file into a GTM Custom HTML tag is still exactly
+   how it is installed. That has not changed and is not going to.
+   ───────────────────────────────────────────────────────────────────── */
 /*
   ░▒▓█ Ninja Forms Tracking → Google Ads Enhanced Conversions █▓▒░
   Author:  Nathan O'Connor
@@ -96,8 +108,6 @@
   /* ════════════════════════════════════════════════════════════════════ */
 
 
-  // Dial codes for DEFAULT_COUNTRY. Numbers already in international format
-  // (+44…, 0044…) are used as-is regardless of what is listed here.
   var DIAL_CODES = {
     GB: '44',  US: '1',   CA: '1',   IE: '353', AU: '61',  NZ: '64',
     ZA: '27',  IN: '91',  DE: '49',  FR: '33',  ES: '34',  IT: '39',
@@ -859,22 +869,75 @@
 
     return found ? raw : null;
   }
+  /*
+    The name ladder, from design/escape-hatches.md:
+
+      data-form-name on the element or ANY ANCESTOR
+        -> the platform's own title
+          -> '<platform>_form_' + id
+            -> 'unnamed_form'
+
+    closest(), not getAttribute(), and that is the whole point of the function.
+    Measured on a live Ninja install: the <form> renders with no id and no class
+    inside a generated #nf-form-<id>-cont, so neither element is anywhere a
+    WordPress editor can put an attribute. A wrapper the site owner writes
+    themselves is the only override that exists there.
+
+    closest() starts at the element itself, so this is a strict superset of
+    reading the attribute off the form. No install that already sets it changes.
+
+    `attrs` is per-adapter rather than a constant. html-forms also honours the
+    deprecated data-title, and that must NOT be read on the other four: it is a
+    generic attribute themes and sliders use for tooltips, so reading it as a
+    form name would invent names on sites that never set one.
+
+    Nothing below the ladder is manufactured. No id from DOM position, from the
+    field set, or from a hash of the markup — those change when the page changes,
+    and a form_name that silently re-buckets in GA4 is worse than one that is
+    visibly absent. `unnamed_form` showing up in a report is the signal to go and
+    add the attribute.
+  */
+  function resolveFormName(el, attrs, ownTitle, fallback) {
+    try {
+      for (var i = 0; i < attrs.length; i++) {
+        var host = el && el.closest && el.closest('[' + attrs[i] + ']');
+        var v = host && host.getAttribute && host.getAttribute(attrs[i]);
+        if (v && v.trim()) return v.trim();
+      }
+    } catch (err) { log('could not resolve a form name', err); }
+    if (ownTitle && String(ownTitle).trim()) return String(ownTitle).trim();
+    return fallback;
+  }
 
   function formDetails(formId, fields) {
-    var name = '';
+    var own = '';
     // nfForms carries the form's title; the response payload does not.
     try {
       if (typeof nfForms !== 'undefined' && nfForms.length) {
         for (var i = 0; i < nfForms.length; i++) {
           if (nfForms[i] && String(nfForms[i].id) === String(formId)) {
-            name = nfForms[i].settings && nfForms[i].settings.title || '';
+            own = nfForms[i].settings && nfForms[i].settings.title || '';
             break;
           }
         }
       }
     } catch (err) { log('could not read nfForms', err); }
 
-    return { form_id: String(formId), form_name: name || ('ninja_form_' + formId) };
+    /*
+      Ninja's own <form> carries no id and no class, so the container is the
+      only reachable anchor and the override has to live on an ancestor of it.
+      Measured on healthier-workforce.co.uk: #nf-form-2-cont, form with no
+      attributes inside.
+    */
+    var anchor = null;
+    try { anchor = document.getElementById('nf-form-' + formId + '-cont'); }
+    catch (err) { log('could not find the Ninja container', err); }
+
+    return {
+      form_id: String(formId),
+      form_name: resolveFormName(anchor, ['data-form-name'], own,
+                                 'ninja_form_' + formId)
+    };
   }
 
   /* ── Capture ────────────────────────────────────────────────────────
